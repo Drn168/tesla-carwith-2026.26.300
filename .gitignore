@@ -1,0 +1,11 @@
+# Large local toolchain / SDK artifacts (not tracked; see README "从源码重建")
+/tools/
+/deps/
+/src/build/
+/btd-guard/btd_pairing_guard
+/carsrc/
+
+# Local / OS
+.DS_Store
+*.pyc
+__pycache__/

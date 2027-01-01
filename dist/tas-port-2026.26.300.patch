@@ -1,0 +1,1162 @@
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/build_stage4.py src/build_stage4.py
+--- /tmp/tas/build_stage4.py	2026-12-31 18:10:38
++++ src/build_stage4.py	2027-01-01 18:23:47
+@@ -325,6 +325,13 @@
+     run([ZIG, "cc", *TARGET_FLAGS, ptrace_obj, "-o", ptrace_bin])
+     check_no_avx(ptrace_bin)
+ 
++    # 3c-2. btd pairing-indication null-deref guard (2026.26.300.12).
++    btd_guard_obj = compile_c(os.path.join(ROOT, "src", "inject", "btd_pairing_guard.c"),
++                              "btd_pairing_guard.c.o", iccoa_incs)
++    btd_guard_bin = os.path.join(pkg_bin, "btd_pairing_guard")
++    run([ZIG, "cc", *TARGET_FLAGS, btd_guard_obj, "-o", btd_guard_bin])
++    check_no_avx(btd_guard_bin)
++
+     # 3d. libCarWithView.so (QtCar launcher entry + layout/steering bridge).
+     plg_objs = [
+         compile_cpp(os.path.join(ROOT, "src", "plugin", fn), f"plg_{fn}.o", plugin_incs)
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/scripts/deploy.sh src/scripts/deploy.sh
+--- /tmp/tas/scripts/deploy.sh	2026-12-31 18:10:38
++++ src/scripts/deploy.sh	2027-01-01 18:23:52
+@@ -80,4 +80,11 @@
+ 
+ log "carwith-rootd running pid=$ROOTD_PID"
+ cat "$STAGE_DIR/rootd.log" || true
++
++log "5. Starting btd pairing guard (cm_pairing_ind null-deref fix)"
++nohup "$STAGE_DIR/bin/btd_pairing_guard" >"$STAGE_DIR/logs/btd_pairing_guard.log" 2>&1 </dev/null &
++GUARD_PID=$!
++echo "$GUARD_PID" > "$STAGE_DIR/run/btd_pairing_guard.pid"
++sleep 1
++cat "$STAGE_DIR/logs/btd_pairing_guard.log" || true
+ log "Stage 3 deployment complete. Run '$UNINSTALL' to revert immediately."
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/scripts/sentry_live_cam.sh src/scripts/sentry_live_cam.sh
+--- /tmp/tas/scripts/sentry_live_cam.sh	2026-12-31 18:10:38
++++ src/scripts/sentry_live_cam.sh	2027-01-01 12:30:20
+@@ -1,13 +1,13 @@
+ #!/bin/sh
+-# Reversible Sentry Mode Live Camera & Remote Dashcam patch for Tesla Atom MCU2 2026.2.11
+-# Based on offline-verified 2026.2.11 QtCarServer offsets (zero rootfs writes; pure /tmp bind mounts).
++# Reversible Sentry Mode Live Camera & Remote Dashcam patch for Tesla Atom MCU2 2026.26.300.12
++# Based on offline-verified 2026.26.300.12 QtCarServer offsets (zero rootfs writes; pure /tmp bind mounts).
+ # Usage: sh sentry_live_cam.sh apply | revert | status
+ 
+ set -u
+ 
+ SERVER=/usr/tesla/UI/bin/QtCarServer
+ SERVER_PATCHED=/tmp/carwith-QtCarServer.patched
+-SERVER_ORIG_MD5=616e84b05343ef9a2449d02c68952c28
++SERVER_ORIG_MD5=e85fdc46a4317408eac66162c2e46504
+ 
+ HL_RUN=/etc/sv/hermes-livestream/run
+ HL_ORIG=/tmp/carwith-hl_run.orig
+@@ -16,9 +16,11 @@
+ md5_of() { md5sum "$1" 2>/dev/null | awk '{print $1}'; }
+ 
+ check_park_gear() {
+-    g=$(/usr/local/bin/lv VAPI_gear 2>/dev/null | tr '[:lower:]' '[:upper:]')
++    g=$(/usr/local/bin/lv VAPI_shiftState 2>/dev/null | tr -d '"' | tr '[:lower:]' '[:upper:]')
+     case "$g" in
+-        *DRIVE*|*REVERSE*|*NEUTRAL*)
++        P|""|"<INVALID>")
++            ;;
++        *)
+             echo "[sentry_live_cam] BLOCKED: vehicle gear is '$g' (must be in PARK)" >&2
+             exit 1
+             ;;
+@@ -27,24 +29,24 @@
+ 
+ apply() {
+     check_park_gear
+-    # 1. Fail-closed MD5 check on 2026.2.11 QtCarServer
++    # 1. Fail-closed MD5 check on 2026.26.300.12 QtCarServer
+     if ! grep -q " $SERVER " /proc/mounts; then
+         cur=$(md5_of "$SERVER")
+         if [ "$cur" != "$SERVER_ORIG_MD5" ]; then
+-            echo "[sentry_live_cam] ERROR: QtCarServer md5=$cur != $SERVER_ORIG_MD5 (2026.2.11 required) -> aborting fail-closed" >&2
++            echo "[sentry_live_cam] ERROR: QtCarServer md5=$cur != $SERVER_ORIG_MD5 (2026.26.300.12 required) -> aborting fail-closed" >&2
+             exit 1
+         fi
+         cp "$SERVER" "$SERVER_PATCHED" || exit 1
+         chmod 755 "$SERVER_PATCHED"
+-        # 2026.2.11 offline-verified offsets:
+-        # 1) hasMobileDashcamViewer CN check jne(75 1e) -> jmp(eb 1e) @ 0xbccda8 (12373416)
+-        printf '\xeb\x1e' | dd of="$SERVER_PATCHED" bs=1 seek=12373416 conv=notrunc 2>/dev/null
+-        # 2) mobileDashcamViewerEnabled -> mov eax,1; ret @ 0xbcce30 (12373552)
+-        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12373552 conv=notrunc 2>/dev/null
+-        # 3) hasWebcamFeature -> mov eax,1; ret @ 0xbd7060 (12415072)
+-        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12415072 conv=notrunc 2>/dev/null
+-        # 4) hasWebcamLocale -> mov eax,1; ret @ 0xbd6ba0 (12413856)
+-        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12413856 conv=notrunc 2>/dev/null
++        # 2026.26.300.12 offline-verified offsets:
++        # 1) hasMobileDashcamViewer CN check jne(75 1e) -> jmp(eb 1e) @ va 0xb74a18, file 12007960 (0xb73a18)
++        printf '\xeb\x1e' | dd of="$SERVER_PATCHED" bs=1 seek=12007960 conv=notrunc 2>/dev/null
++        # 2) mobileDashcamViewerEnabled -> mov eax,1; ret @ va 0xb74b00, file 12008192 (0xb73b00)
++        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12008192 conv=notrunc 2>/dev/null
++        # 3) hasWebcamFeature -> mov eax,1; ret @ va 0xb80a50, file 12057168 (0xb7fa50)
++        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12057168 conv=notrunc 2>/dev/null
++        # 4) hasWebcamLocale -> mov eax,1; ret @ va 0xb80540, file 12055872 (0xb7f540)
++        printf '\xb8\x01\x00\x00\x00\xc3' | dd of="$SERVER_PATCHED" bs=1 seek=12055872 conv=notrunc 2>/dev/null
+ 
+         /sbin/sv stop qtcar-carserver 2>/dev/null || true
+         sleep 1
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/scripts/uninstall.sh src/scripts/uninstall.sh
+--- /tmp/tas/scripts/uninstall.sh	2026-12-31 18:10:38
++++ src/scripts/uninstall.sh	2027-01-01 18:23:55
+@@ -142,6 +142,25 @@
+     fi
+ fi
+ 
++# 0. Stop btd pairing guard and revert its in-memory btd patch first
++GUARD_PF="$STAGE_DIR/run/btd_pairing_guard.pid"
++if [ -f "$GUARD_PF" ]; then
++    gp=$(cat "$GUARD_PF" 2>/dev/null || true)
++    if [ -n "$gp" ]; then
++        if [ "$DRY_RUN" -eq 1 ]; then
++            log "[dry-run] would stop btd_pairing_guard (pid=$gp)"
++        else
++            stop_pid "btd_pairing_guard" "$gp"
++        fi
++    fi
++fi
++if [ "$DRY_RUN" -eq 1 ]; then
++    log "[dry-run] would run btd_pairing_guard --revert"
++elif [ -x "$STAGE_DIR/bin/btd_pairing_guard" ]; then
++    log "reverting btd pairing-indication guard patch"
++    "$STAGE_DIR/bin/btd_pairing_guard" --revert 2>/dev/null || true
++fi
++
+ # 1. Stop our processes (rootd first so it does not respawn view, then view)
+ for item in $PIDS_LIST; do
+     lbl="${item%%:*}"
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/common/carwith_build.h src/src/common/carwith_build.h
+--- /tmp/tas/src/common/carwith_build.h	2026-12-31 18:10:38
++++ src/src/common/carwith_build.h	2026-12-31 19:52:46
+@@ -10,7 +10,8 @@
+ #include <cstdio>
+ #endif
+ 
+-/* Target: 2021 Tesla MCU2 (Intel Atom A3950), Firmware feature-2026.2.11-605-882e7692ee */
++/* Target: 2021 Tesla MCU2 (Intel Atom A3950), Firmware customer-2026.26.300.12
++ * (product-release feature-2026.26.300-fsd-cn-v2-10-4edbc2fc76) */
+ #define CARWITH_VERSION          "0.1.0"
+ #define CARWITH_APP_NAME         "CarWith"
+ #define CARWITH_VIEW_NAME        "CarWithView"
+@@ -31,21 +32,23 @@
+ #define CARWITH_SETTINGS_ICON_PATH  "/usr/tesla/UI/apps/CarWithSettings/carwith_settings_160.png"
+ #define CARWITH_SETTINGS_SO_PATH    "/usr/tesla/UI/apps/CarWithSettings/libCarWithSettings.so"
+ 
+-/* Verified Atom 2026.2.11 GNU Build IDs (40-char SHA1 hex) */
+-#define CARWITH_BUILDID_QTCAR    "d19e8843e89d4246f3103ffde8544ae5a66d992e"
+-#define CARWITH_BUILDID_GUI      "a0f0b70a24bc6344f3944aaa18e98f87c8db7ae2"
+-#define CARWITH_BUILDID_UIFW     "079ab4fab9791b23727773110336e46178d4e790"
+-#define CARWITH_BUILDID_QTCORE   "cde8a28362f93acddb1b8b4954af8757f39a67ce"
+-#define CARWITH_BUILDID_LIBC     "2124e399f8e391eb48f357ec2782be1a181ce195"
++/* Verified Atom 2026.26.300.12 GNU Build IDs (40-char SHA1 hex) */
++#define CARWITH_BUILDID_QTCAR    "bb6dc9bd4494e51005cd7119545977096c3897bb"
++#define CARWITH_BUILDID_GUI      "68e34f2eadebd6f1b3fdd2b790e93a0009699e30"
++#define CARWITH_BUILDID_UIFW     "bebd6ca683a84bf894f04cd9c23ac9a6f6ede722"
++#define CARWITH_BUILDID_QTCORE   "cde8a28362f93acddb1b8b4954af8757f39a67ce" /* informational only: not checked by guard */
++#define CARWITH_BUILDID_LIBC     "57a4cc6d88a0c3a84f199b797ba7d92242bc06d4"
+ 
+-/* Verified Atom 2026.2.11 ABI sizes & offsets */
+-#define CARWITH_VIEW_SIZE                    0x900
++/* Verified Atom 2026.26.300.12 ABI sizes & offsets
++ * ExternalInteractiveView sizeof == 0x968 (sized operator delete in UIFramework D0Ev) */
++#define CARWITH_VIEW_SIZE                    0x968
+ #define CARWITH_APPLAUNCHER_INFO_ICON_OFFSET 0x40
+ #define CARWITH_LIBC_DLOPEN_OFFSET           0x8d630ULL
+ #define CARWITH_LIBC_DLERROR_OFFSET          0x8cf40ULL
+ #define CARWITH_LIBC_DLSYM_OFFSET            0x8d6c0ULL
+ 
+-/* SteeringWheelControlsManager offsets (verified for Stage 4 readiness) */
++/* SteeringWheelControlsManager offsets (re-verified against 2026.26.300.12 ctor: 8 embedded
++ * SteeringWheelButtonListener objects at 0x98/0x100/0x168/0x1d0/0x238/0x2a0/0x308/0x3f8) */
+ #define CARWITH_VOLUME_TARGET_OFFSET         0x68
+ #define CARWITH_VOLUME_SOURCE_OFFSET         0x90
+ #define CARWITH_BUTTON_TOP_OFFSET            0x98
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/inject/btd_pairing_guard.c src/src/inject/btd_pairing_guard.c
+--- /tmp/tas/src/inject/btd_pairing_guard.c	1970-01-01 08:00:00
++++ src/src/inject/btd_pairing_guard.c	2027-01-01 18:24:08
+@@ -0,0 +1,243 @@
++/*
++ * btd_pairing_guard - reversible, fail-closed in-memory guard for Tesla Atom MCU2 btd
++ *
++ * Root cause (2026.26.300.12, btd md5 78bc57b56a53d7f7cacc4841af573a70):
++ *   When the phone submits a Bluetooth pairing PIN while CarWith BLE is advertising,
++ *   btd's cm_pairing_ind handler calls QHash<QString,...>::value() at 0x4c74f0 for
++ *   the peer BD address. For an address absent from btd's device map, the lookup
++ *   returns NULL and btd unconditionally dereferences it at 0x389cc0 (call at
++ *   0x38fa75), causing SIGSEGV, bt-reset, and dropping the CarWith BLE link.
++ *
++ * Fix: replace the 5-byte `call 0x389cc0` at btd+0x38fa75 with
++ *   `xor eax, eax; nop; nop; nop` (31 c0 90 90 90).
++ *   The following `test rax, rax; je 0x38fd14` then takes the factory
++ *   "unknown device id" logging path instead of crashing.
++ *
++ * Usage:
++ *   btd_pairing_guard          # supervise btd, patch on startup / restart
++ *   btd_pairing_guard --revert # restore original 5 bytes and exit
++ *   btd_pairing_guard --once   # patch current btd once and exit
++ */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <stdarg.h>
++#include <dirent.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ptrace.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#include <sys/user.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++#define BTD_PATH            "/usr/bin/btd"
++#define BTD_EXPECTED_MD5    "78bc57b56a53d7f7cacc4841af573a70"
++#define PATCH_OFFSET        0x38fa75u
++#define ORIG_BYTES_LEN      5u
++static const unsigned char kOrig[ORIG_BYTES_LEN]   = {0xe8, 0x46, 0xa2, 0xff, 0xff};
++static const unsigned char kPatched[ORIG_BYTES_LEN]= {0x31, 0xc0, 0x90, 0x90, 0x90};
++
++static void logf(const char *fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    time_t t = time(NULL);
++    struct tm tm;
++    localtime_r(&t, &tm);
++    char ts[32];
++    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm);
++    fprintf(stderr, "[btd_pairing_guard %s] ", ts);
++    vfprintf(stderr, fmt, ap);
++    fputc('\n', stderr);
++    fflush(stderr);
++    va_end(ap);
++}
++
++static int verify_btd_md5(void) {
++    FILE *fp = popen("md5sum " BTD_PATH, "r");
++    if (!fp) { logf("popen(md5sum) failed: %s", strerror(errno)); return -1; }
++    char buf[256] = {0};
++    if (!fgets(buf, sizeof(buf), fp)) { pclose(fp); logf("md5sum produced no output"); return -1; }
++    pclose(fp);
++    char md5[64] = {0};
++    if (sscanf(buf, "%63s", md5) != 1) { logf("cannot parse md5sum output: %s", buf); return -1; }
++    if (strcmp(md5, BTD_EXPECTED_MD5) != 0) {
++        logf("FAIL-CLOSED: %s md5=%s != %s", BTD_PATH, md5, BTD_EXPECTED_MD5);
++        return -1;
++    }
++    return 0;
++}
++
++static uintptr_t find_btd_base(pid_t pid) {
++    char path[64];
++    snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
++    FILE *fp = fopen(path, "r");
++    if (!fp) return 0;
++    uintptr_t base = 0;
++    char line[512];
++    while (fgets(line, sizeof(line), fp)) {
++        unsigned long long start = 0, end = 0, offset = 0;
++        char perms[8] = {0};
++        if (sscanf(line, "%llx-%llx %7s %llx", &start, &end, perms, &offset) == 4 &&
++            offset == 0 && strstr(line, BTD_PATH)) {
++            base = (uintptr_t)start;
++            break;
++        }
++    }
++    fclose(fp);
++    return base;
++}
++
++static pid_t find_btd_pid(void) {
++    DIR *d = opendir("/proc");
++    if (!d) return -1;
++    struct dirent *de;
++    pid_t found = -1;
++    while ((de = readdir(d)) != NULL) {
++        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
++        pid_t pid = (pid_t)atoi(de->d_name);
++        if (pid <= 1) continue;
++        char path[64];
++        snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
++        FILE *fp = fopen(path, "rb");
++        if (!fp) continue;
++        char cmd[512] = {0};
++        size_t n = fread(cmd, 1, sizeof(cmd) - 1, fp);
++        fclose(fp);
++        cmd[n] = '\0';
++        for (size_t k = 0; k < n; ++k) {
++            if (cmd[k] == '\0') cmd[k] = ' ';
++        }
++        if (strstr(cmd, BTD_PATH) && strstr(cmd, "stack-lgit") && find_btd_base(pid) != 0) {
++            found = pid;
++            break;
++        }
++    }
++    closedir(d);
++    return found;
++}
++
++static int read_word(pid_t pid, uintptr_t addr, unsigned long *word) {
++    errno = 0;
++    long v = ptrace(PTRACE_PEEKDATA, pid, (void *)addr, NULL);
++    if (errno != 0) return -1;
++    *word = (unsigned long)v;
++    return 0;
++}
++
++static int patch_btd(pid_t pid, const unsigned char *target, const char *label) {
++    uintptr_t base = find_btd_base(pid);
++    if (!base) {
++        logf("FAIL-CLOSED: cannot resolve %s base in /proc/%d/maps", BTD_PATH, (int)pid);
++        return -1;
++    }
++    uintptr_t addr = base + PATCH_OFFSET;
++    uintptr_t aligned = addr & ~(uintptr_t)7u;
++    unsigned int lead = (unsigned int)(addr - aligned);
++    unsigned int nwords = (lead + ORIG_BYTES_LEN + 7u) / 8u;
++    unsigned long words[4] = {0};
++
++    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) < 0) {
++        logf("PTRACE_ATTACH(%d) failed: %s", (int)pid, strerror(errno));
++        return -1;
++    }
++    int status = 0;
++    if (waitpid(pid, &status, 0) < 0 || !WIFSTOPPED(status)) {
++        logf("waitpid(%d) failed after attach", (int)pid);
++        (void)ptrace(PTRACE_DETACH, pid, NULL, NULL);
++        return -1;
++    }
++    for (unsigned int w = 0; w < nwords; ++w) {
++        if (read_word(pid, aligned + w * 8u, &words[w]) < 0) {
++            logf("PTRACE_PEEKDATA(%d) failed: %s", (int)pid, strerror(errno));
++            (void)ptrace(PTRACE_DETACH, pid, NULL, NULL);
++            return -1;
++        }
++    }
++    unsigned char cur[ORIG_BYTES_LEN];
++    for (size_t i = 0; i < ORIG_BYTES_LEN; ++i) {
++        unsigned int bit = (lead + (unsigned int)i) * 8u;
++        cur[i] = (unsigned char)((words[bit / 64u] >> (bit % 64u)) & 0xffu);
++    }
++    if (memcmp(cur, target, ORIG_BYTES_LEN) == 0) {
++        logf("already %s at pid=%d base=0x%lx +0x%x", label, (int)pid,
++             (unsigned long)base, PATCH_OFFSET);
++        (void)ptrace(PTRACE_DETACH, pid, NULL, NULL);
++        return 0;
++    }
++    const unsigned char *expect = (target == kPatched) ? kOrig : kPatched;
++    if (memcmp(cur, expect, ORIG_BYTES_LEN) != 0) {
++        logf("FAIL-CLOSED: unexpected bytes at pid=%d +0x%x: %02x %02x %02x %02x %02x",
++             (int)pid, PATCH_OFFSET, cur[0], cur[1], cur[2], cur[3], cur[4]);
++        (void)ptrace(PTRACE_DETACH, pid, NULL, NULL);
++        return -1;
++    }
++    for (size_t i = 0; i < ORIG_BYTES_LEN; ++i) {
++        unsigned int bit = (lead + (unsigned int)i) * 8u;
++        unsigned int w = bit / 64u, bshift = bit % 64u;
++        words[w] &= ~((unsigned long)0xffu << bshift);
++        words[w] |= ((unsigned long)target[i]) << bshift;
++    }
++    for (unsigned int w = 0; w < nwords; ++w) {
++        if (ptrace(PTRACE_POKEDATA, pid, (void *)(aligned + w * 8u), (void *)words[w]) < 0) {
++            logf("PTRACE_POKEDATA(%d) failed: %s", (int)pid, strerror(errno));
++            (void)ptrace(PTRACE_DETACH, pid, NULL, NULL);
++            return -1;
++        }
++    }
++    unsigned long check[4] = {0};
++    int ok = 1;
++    for (unsigned int w = 0; w < nwords; ++w) {
++        if (read_word(pid, aligned + w * 8u, &check[w]) < 0 || check[w] != words[w]) ok = 0;
++    }
++    if (ptrace(PTRACE_DETACH, pid, NULL, NULL) < 0) {
++        logf("PTRACE_DETACH(%d) failed: %s", (int)pid, strerror(errno));
++        return -1;
++    }
++    if (!ok) {
++        logf("FAIL-CLOSED: verification failed at pid=%d +0x%x", (int)pid, PATCH_OFFSET);
++        return -1;
++    }
++    logf("%s btd pid=%d base=0x%lx (call 0x389cc0 -> xor eax,eax; nop*3)",
++         label, (int)pid, (unsigned long)base);
++    return 0;
++}
++
++int main(int argc, char **argv) {
++    int revert = 0, once = 0;
++    for (int i = 1; i < argc; ++i) {
++        if (strcmp(argv[i], "--revert") == 0) revert = 1;
++        else if (strcmp(argv[i], "--once") == 0) once = 1;
++        else {
++            fprintf(stderr, "Usage: %s [--revert|--once]\n", argv[0]);
++            return 2;
++        }
++    }
++    if (getuid() != 0) {
++        fprintf(stderr, "Must run as root\n");
++        return 1;
++    }
++    if (verify_btd_md5() != 0) return 1;
++
++    const unsigned char *target = revert ? kOrig : kPatched;
++    const char *label = revert ? "REVERTED" : "PATCHED";
++
++    pid_t last = -1;
++    for (;;) {
++        pid_t pid = find_btd_pid();
++        if (pid > 0 && pid != last) {
++            (void)patch_btd(pid, target, label);
++            last = pid;
++        } else if (pid < 0) {
++            if (once || revert) logf("btd process not found");
++            last = -1;
++        }
++        if (once || revert) return (last > 0) ? 0 : 1;
++        sleep(1);
++    }
++}
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/inject/carwith_sched4.cpp src/src/inject/carwith_sched4.cpp
+--- /tmp/tas/src/inject/carwith_sched4.cpp	2026-12-31 18:10:38
++++ src/src/inject/carwith_sched4.cpp	2026-12-31 20:00:33
+@@ -73,7 +73,6 @@
+ extern CenterDisplay *theCenterDisplay;
+ extern AppManager *theAppManager;
+ extern AppViewManagerCoriander *theAppViewManager;
+-extern TypedDataValue<ShiftStateDataValueDataHolder> VAPI_shiftState;
+ 
+ static void logf(const char *fmt, ...) {
+     char b[1024];
+@@ -185,8 +184,10 @@
+     }
+ 
+     if (VehicleUtils::isGearValid()) {
++        /* Resolve VAPI_shiftState through the DataValue manager (no direct data-symbol relocation). */
++        const QVariant sv = carwith::readQtCarValue("VAPI_shiftState");
+         bool ok = false;
+-        const int shift = VAPI_shiftState.variant().toInt(&ok);
++        const int shift = sv.isValid() ? sv.toInt(&ok) : -1;
+         if (!ok || shift != CW_GEAR_P) {
+             done = true;
+             publish_sched_status("REFUSED_NOT_IN_PARK");
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_layout.cpp src/src/plugin/carwith_layout.cpp
+--- /tmp/tas/src/plugin/carwith_layout.cpp	2026-12-31 18:10:38
++++ src/src/plugin/carwith_layout.cpp	2026-12-31 20:00:08
+@@ -97,7 +97,6 @@
+ extern CenterDisplay *theCenterDisplay;
+ extern AppViewManagerCoriander *theAppViewManager;
+ extern DisplayView *theStatusBar;
+-extern TypedDataValue<ShiftStateDataValueDataHolder> VAPI_shiftState;
+ 
+ namespace carwith {
+ namespace {
+@@ -105,8 +104,12 @@
+ int readGearSafe() {
+     if (!VehicleUtils::isGearValid()) return CW_GEAR_UNKNOWN;
+     if (VehicleUtils::isGearReverse()) return CW_GEAR_R;
++    /* Resolve VAPI_shiftState through the DataValue manager instead of a direct
++     * data-symbol relocation (its defining library may differ across firmware builds). */
++    const QVariant v = readQtCarValue("VAPI_shiftState");
++    if (!v.isValid()) return CW_GEAR_UNKNOWN;
+     bool ok = false;
+-    const int val = VAPI_shiftState.variant().toInt(&ok);
++    const int val = v.toInt(&ok);
+     if (!ok) return CW_GEAR_UNKNOWN;
+     if (val >= CW_GEAR_P && val <= CW_GEAR_D) return val;
+     return CW_GEAR_UNKNOWN;
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_plugin.cpp src/src/plugin/carwith_plugin.cpp
+--- /tmp/tas/src/plugin/carwith_plugin.cpp	2026-12-31 18:10:38
++++ src/src/plugin/carwith_plugin.cpp	2026-12-31 19:52:49
+@@ -1,6 +1,6 @@
+ /*
+- * libCarWithView.so — Atom 2026.2.11 QtCar LoadPlugin entrypoint.
+- * Strictly fail-closed on GNU Build IDs and ExternalInteractiveView ABI size (0x900).
++ * libCarWithView.so — Atom 2026.26.300.12 QtCar LoadPlugin entrypoint.
++ * Strictly fail-closed on GNU Build IDs and ExternalInteractiveView ABI size (0x968).
+  */
+ #include "../common/carwith_build.h"
+ #include "qtcar_window.h"
+@@ -32,7 +32,7 @@
+ };
+ 
+ static_assert(sizeof(ExternalInteractiveView) == CARWITH_VIEW_SIZE,
+-              "ExternalInteractiveView ABI size mismatch (expected 0x900 for Atom 2026.2.11)");
++              "ExternalInteractiveView ABI size mismatch (expected 0x968 for Atom 2026.26.300.12)");
+ 
+ extern "C" __attribute__((visibility("default")))
+ DisplayView *LoadPlugin(void *, DisplayView *parent) {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_settings_plugin.cpp src/src/plugin/carwith_settings_plugin.cpp
+--- /tmp/tas/src/plugin/carwith_settings_plugin.cpp	2026-12-31 18:10:38
++++ src/src/plugin/carwith_settings_plugin.cpp	2026-12-31 19:52:49
+@@ -1,6 +1,6 @@
+ /*
+- * libCarWithSettings.so — Standalone native '高级设置' AppView plugin for Atom 2026.2.11.
+- * Strictly fail-closed on GNU Build IDs and ExternalInteractiveView ABI size (0x900).
++ * libCarWithSettings.so — Standalone native '高级设置' AppView plugin for Atom 2026.26.300.12.
++ * Strictly fail-closed on GNU Build IDs and ExternalInteractiveView ABI size (0x968).
+  * Hosts X11 window 'CarWithSettingsView' served by carwith-view with native QtCarTouch.
+  */
+ #include <QtCore/QBasicTimer>
+@@ -40,7 +40,7 @@
+ };
+ 
+ static_assert(sizeof(ExternalInteractiveView) == CARWITH_VIEW_SIZE,
+-              "ExternalInteractiveView ABI size mismatch (expected 0x900 for Atom 2026.2.11)");
++              "ExternalInteractiveView ABI size mismatch (expected 0x968 for Atom 2026.26.300.12)");
+ 
+ class AppView;
+ class AppViewManagerCoriander {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_tweaks.cpp src/src/plugin/carwith_tweaks.cpp
+--- /tmp/tas/src/plugin/carwith_tweaks.cpp	2026-12-31 18:10:38
++++ src/src/plugin/carwith_tweaks.cpp	2027-01-01 12:41:19
+@@ -1,7 +1,7 @@
+ /*
+- * Optional reversible DataValue tweaks for CarWith on Tesla Atom 2026.2.11.
++ * Optional reversible DataValue tweaks for CarWith on Tesla Atom 2026.26.300.12.
+  * No code or data from the car firmware is redistributed here; these are the
+- * public QtCar DataValue names present in the verified 2026.2.11 binaries.
++ * public QtCar DataValue names present in the verified 2026.26.300.12 binaries.
+  */
+ #include <QtCore/QObject>
+ #include <QtGui/QApplication>
+@@ -73,14 +73,6 @@
+ 
+ const char *kOrigAtomName = "_CARWITH_TWEAK_ORIG_V1";
+ 
+-static int find_gui_base_cb(struct dl_phdr_info *info, size_t, void *data) {
+-    if (info->dlpi_name && strstr(info->dlpi_name, "libQtCarGUI.so")) {
+-        *static_cast<uintptr_t *>(data) = static_cast<uintptr_t>(info->dlpi_addr);
+-        return 1;
+-    }
+-    return 0;
+-}
+-
+ const unsigned char kReturnOne6[] = {0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3}; /* mov eax,1; ret */
+ const unsigned char kMovEaxOne5[] = {0xb8, 0x01, 0x00, 0x00, 0x00};       /* mov eax,1 (replace call) */
+ const unsigned char kXorEax5[] = {0x31, 0xc0, 0x90, 0x90, 0x90};         /* xor eax,eax; nop3 */
+@@ -89,10 +81,16 @@
+ const unsigned char kXorEaxRetNop4[] = {0x31, 0xc0, 0xc3, 0x90};         /* xor eax,eax; ret; nop */
+ const unsigned char kXorEsiNop4[] = {0x31, 0xf6, 0x90, 0x90};            /* xor esi,esi; nop2 */
+ const unsigned char kOrigPushR15R14[4] = {0x41, 0x57, 0x41, 0x56};
+-const unsigned char kOrigPushR12RbpRbx[4] = {0x41, 0x54, 0x55, 0x53};
++const unsigned char kOrigPushR14R13[4] = {0x41, 0x56, 0x41, 0x55};
++const unsigned char kOrigPushR13R12[4] = {0x41, 0x55, 0x41, 0x54};
+ const unsigned char kOrigSetneSil[4] = {0x40, 0x0f, 0x95, 0xc6};
+ const unsigned char kOrigSetgSil[4] = {0x40, 0x0f, 0x9f, 0xc6};
++/* 2026.26.300.12 expected original bytes */
++const unsigned char kOrigCallGate14[5] = {0xe8, 0xb0, 0x94, 0x61, 0xff};       /* makeBoomboxButtons+0x25b call VehicleUtils::inDrivingGearEb */
++const unsigned char kOrigJneGate15[6] = {0x0f, 0x85, 0xde, 0x00, 0x00, 0x00};  /* makeBoomboxButtons+0x404 jne */
++const unsigned char kOrigJeFrontDisplay16[6] = {0x0f, 0x84, 0x26, 0x05, 0x00, 0x00}; /* startTheater+0x1fc je (bit-clear block) */
+ unsigned char g_vohico_allow_replacement[8] = {0};
++unsigned char g_vohico_allow_expected[8] = {0};
+ 
+ struct PatchDef {
+     const char *symbol;
+@@ -122,28 +120,30 @@
+     {"_ZN23ExternalSpeakerSettings18updateButtonStatesEv", 0x22d, 5, kMovEaxOne5, nullptr, 1},
+     {"_ZN19ExternalSoundPlayer9playSoundEv", 0x25, 5, kXorEax5, nullptr, 1},
+     {"_ZN22ExternalSpeakerManager12playASSSoundEb", 0xd5, 5, kXorEax5, nullptr, 1},
+-    {"_ZN23ExternalSpeakerSettings18makeBoomboxButtonsEv", 0x26a, 5, kXorEax5, nullptr, 1},
+-    {"_ZN23ExternalSpeakerSettings18makeBoomboxButtonsEv", 0x406, 5, kXorEax5, nullptr, 1},
+-    /* 16: startTheater() FrontDisplay bit clear */
+-    {"_ZN14TheaterManager12startTheaterERK11TheaterItemi", 0x1fc, 6, kNop6, nullptr, 0},
++    {"_ZN23ExternalSpeakerSettings18makeBoomboxButtonsEv", 0x25b, 5, kXorEax5, kOrigCallGate14, 1},
++    {"_ZN23ExternalSpeakerSettings18makeBoomboxButtonsEv", 0x404, 6, kNop6, kOrigJneGate15, 1},
++    /* 16: startTheater() FrontDisplay bit clear (skip the and r14d,0xfffffffe block) */
++    {"_ZN14TheaterManager12startTheaterERK11TheaterItemi", 0x1fc, 6, kNop6, kOrigJeFrontDisplay16, 0},
+     /* 17: placeholder for Vohico vtable slot (filled dynamically below) */
+     {"VohicoChromiumWebAppWindow::allowInDrive vtable", 0, 8, g_vohico_allow_replacement, nullptr, 0},
+-    /* 18..19: Feature 4 - Atom MCU2 Fullscreen UI (2026.2.11 verified ConfigBoolValue::value() calls) */
+-    {"_ZN12VehicleUtils28supportsExtendedAutopilotVizEv", 0x1c, 5, kMovEaxOne5, nullptr, 4},
+-    {"_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv", 0xf4, 5, kMovEaxOne5, nullptr, 4},
+-    /* 20..23: Feature 5 - Sentry Mode Live Camera UI gates (2026.2.11 verified) */
++    /* 18..19: Feature 4 - Atom MCU2 Fullscreen UI (2026.26.300.12: function bodies rewritten;
++     * return true at entry of both VehicleUtils gates) */
++    {"_ZN12VehicleUtils28supportsExtendedAutopilotVizEv", 0, 6, kReturnOne6, nullptr, 4},
++    {"_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv", 0, 6, kReturnOne6, nullptr, 4},
++    /* 20..23: Feature 5 - Sentry Mode Live Camera UI gates (2026.26.300.12 entry-level verified) */
+     {"_ZN12VehicleUtils22hasMobileDashcamViewerEv", 0, 6, kReturnOne6, nullptr, 5},
+     {"_ZN12VehicleUtils26mobileDashcamViewerEnabledEv", 0, 6, kReturnOne6, nullptr, 5},
+     {"_ZN12VehicleUtils16hasWebcamFeatureEv", 0, 6, kReturnOne6, nullptr, 5},
+     {"_ZN12VehicleUtils15hasWebcamLocaleEv", 0, 6, kReturnOne6, nullptr, 5},
+-    /* 24: Feature 6 - QtCar Anti-Reboot patch (libQtCarUtils.so.1.0.0 2026.2.11 verified) */
++    /* 24: Feature 6 - QtCar Anti-Reboot patch (libQtCarUtils.so.1.0.0 2026.26.300.12 verified) */
+     {"_ZN31CarConfigChangeProcessRestarter14restartProcessEv", 0, 4, kRetNop4, kOrigPushR15R14, 6},
+-    /* 25..29: Features 3 & 7..10 - OTA Update & Popup Blockers (libQtCarGUI.so.1.0.0 Atom 2026.2.11 verified) */
+-    {"_ZN20SoftwareInstallPopup9canUpdateEv", 0, 4, kXorEaxRetNop4, kOrigPushR12RbpRbx, 7},
+-    {"_ZN21ScheduleStatusBarItem22updateAvailableChangedEv", 0x88, 4, kXorEsiNop4, kOrigSetneSil, 8},
++    /* 25..28: Features 7..10 - OTA Update & Popup Blockers (libQtCarGUI.so.1.0.0 Atom 2026.26.300.12 verified).
++     * NOTE (upstream b0abf6f5): do NOT patch SoftwareUpdateManager::schedulerPopup() with bare ret —
++     * it returns a Popup* pointer dereferenced by CenterDisplay::createPopupForScreenId(). */
++    {"_ZN20SoftwareInstallPopup9canUpdateEv", 0, 4, kXorEaxRetNop4, kOrigPushR14R13, 7},
++    {"_ZN21ScheduleStatusBarItem22updateAvailableChangedEv", 0x94, 4, kXorEsiNop4, kOrigSetneSil, 8},
+     {"_ZN24SoftwareUpdateStatusItem10updateIconEv", 0x2a, 4, kXorEsiNop4, kOrigSetgSil, 9},
+-    {"_ZN21SoftwareUpdateManager11gearChangedEv", 0, 4, kRetNop4, kOrigPushR12RbpRbx, 10},
+-    {"_ZN21SoftwareUpdateManager14schedulerPopupEv", 0, 4, kRetNop4, kOrigPushR15R14, 3},
++    {"_ZN21SoftwareUpdateManager11gearChangedEv", 0, 4, kRetNop4, kOrigPushR13R12, 10},
+ };
+ 
+ } // namespace
+@@ -156,8 +156,6 @@
+         atomSettings_ = XInternAtom(d_, CARWITH_TWEAKS_ATOM, False);
+         loadOriginals();
+     }
+-    uintptr_t gui_base = 0;
+-    dl_iterate_phdr(find_gui_base_cb, &gui_base);
+     memset(patches_, 0, sizeof(patches_));
+     for (int i = 0; i < kPatchCount; ++i) {
+         patches_[i].symbol = kPatchDefs[i].symbol;
+@@ -179,22 +177,39 @@
+                 patches_[i].available = false;
+             }
+         }
+-        if (i == 16 && gui_base != 0) {
+-            patches_[i].address = reinterpret_cast<unsigned char *>(gui_base + 0x22b622c);
+-            patches_[i].available = true;
++    }
++    /* 17: VohicoChromiumWebAppWindow vtable allowInDrive slot -> TheaterWindow::allowInDriveEv.
++     * Resolved through the dynamic symbol table so no absolute GUI offset is hardcoded.
++     * 2026.26.300.12: _ZTV26VohicoChromiumWebAppWindow + 0x388 holds
++     * ExternalChromiumWebAppWindow::allowInDriveEv (verified fail-closed below). */
++    {
++        void *vt = dlsym(RTLD_DEFAULT, "_ZTV26VohicoChromiumWebAppWindow");
++        void *retOne = dlsym(RTLD_DEFAULT, "_ZN13TheaterWindow12allowInDriveEv");
++        void *origAllow = dlsym(RTLD_DEFAULT, "_ZN28ExternalChromiumWebAppWindow12allowInDriveEv");
++        if (vt && retOne && origAllow) {
++            uintptr_t retOneAddr = reinterpret_cast<uintptr_t>(retOne);
++            uintptr_t origAllowAddr = reinterpret_cast<uintptr_t>(origAllow);
++            memcpy(g_vohico_allow_replacement, &retOneAddr, sizeof(retOneAddr));
++            memcpy(g_vohico_allow_expected, &origAllowAddr, sizeof(origAllowAddr));
++            unsigned char *slot = reinterpret_cast<unsigned char *>(vt) + 0x388;
++            patches_[17].symbol = "VohicoChromiumWebAppWindow::allowInDrive vtable";
++            patches_[17].offset = 0;
++            patches_[17].length = 8;
++            patches_[17].replacement = g_vohico_allow_replacement;
++            patches_[17].expectedOrig = g_vohico_allow_expected;
++            patches_[17].feature = 0;
++            patches_[17].address = slot;
++            /* Fail-closed: slot must currently hold ExternalChromiumWebAppWindow::allowInDriveEv
++             * (or our already-applied replacement on plugin reload). */
++            if (memcmp(slot, g_vohico_allow_expected, 8) == 0 ||
++                memcmp(slot, g_vohico_allow_replacement, 8) == 0) {
++                patches_[17].available = true;
++            } else {
++                std::fprintf(stderr, "[CarWithTweaks] FAIL-CLOSED: unexpected Vohico vtable slot content\n");
++                patches_[17].available = false;
++            }
+         }
+     }
+-    if (gui_base != 0) {
+-        uintptr_t retOne = gui_base + 0x2202f70; /* TheaterWindow::allowInDriveEv */
+-        memcpy(g_vohico_allow_replacement, &retOne, sizeof(retOne));
+-        patches_[17].symbol = "VohicoChromiumWebAppWindow::allowInDrive vtable";
+-        patches_[17].offset = 0;
+-        patches_[17].length = 8;
+-        patches_[17].replacement = g_vohico_allow_replacement;
+-        patches_[17].feature = 0;
+-        patches_[17].address = reinterpret_cast<unsigned char *>(gui_base + 0x4286180);
+-        patches_[17].available = true;
+-    }
+ }
+ 
+ CarWithTweaks::~CarWithTweaks() {
+@@ -383,8 +398,6 @@
+     for (int i = 0; i < kPatchCount; ++i) {
+         int f = patches_[i].feature;
+         bool want = (f >= 0 && f < kFeatureCount) ? wanted_[f] : false;
+-        /* Block schedulerPopup() whenever EITHER block_ota (3) OR ota_patch_gear_mgr (10) is ON */
+-        if (i == 29 && wanted_[10]) want = true;
+         bool was = patches_[i].active;
+         applyPatch(i, want);
+         if (patches_[i].active != was) {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_tweaks.h src/src/plugin/carwith_tweaks.h
+--- /tmp/tas/src/plugin/carwith_tweaks.h	2026-12-31 18:10:38
++++ src/src/plugin/carwith_tweaks.h	2027-01-01 12:41:09
+@@ -27,7 +27,7 @@
+     void detach();
+ 
+ private:
+-    enum { kEntryCount = 10, kFeatureCount = 11, kPatchCount = 30 };
++    enum { kEntryCount = 10, kFeatureCount = 11, kPatchCount = 29 };
+     enum { kOrigUnknown = 3, kOrigAbsent = 2 };
+     struct BytePatch {
+         const char *symbol;
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/plugin/carwith_values.cpp src/src/plugin/carwith_values.cpp
+--- /tmp/tas/src/plugin/carwith_values.cpp	2026-12-31 18:10:38
++++ src/src/plugin/carwith_values.cpp	2026-12-31 19:59:32
+@@ -1,7 +1,8 @@
+ /*
+- * Runtime QtCar DataValue reader for Atom 2026.2.11.
+- * Only binds TypedDataValue specializations verified present in Atom binaries
+- * (omits ADDWSystemStatusDataValueDataHolder which is absent on 2026.2.11).
++ * Runtime QtCar DataValue reader for Atom 2026.26.300.12.
++ * Only binds TypedDataValue specializations verified present in the
++ * 2026.26.300.12 Atom binaries (AutopilotHandsOnStateDataValueDataHolder and
++ * DDAWSystemStatusDataValueDataHolder were removed by Tesla in this build).
+  */
+ #include "carwith_values.h"
+ #include <QtCore/QString>
+@@ -26,8 +27,6 @@
+ 
+ class BoolDataValueHolder;
+ class ShiftStateDataValueDataHolder;
+-class AutopilotHandsOnStateDataValueDataHolder;
+-class DDAWSystemStatusDataValueDataHolder;
+ class SteeringWheelControlsModeDataValueDataHolder;
+ class MessageDisplayStateDataValueDataHolder;
+ 
+@@ -73,10 +72,6 @@
+         return readHolder<SteeringWheelControlsModeDataValueDataHolder>(val);
+     if (val->inherits("MessageDisplayStateDataValue"))
+         return readHolder<MessageDisplayStateDataValueDataHolder>(val);
+-    if (val->inherits("AutopilotHandsOnStateDataValue"))
+-        return readHolder<AutopilotHandsOnStateDataValueDataHolder>(val);
+-    if (val->inherits("DDAWSystemStatusDataValue"))
+-        return readHolder<DDAWSystemStatusDataValueDataHolder>(val);
+     if (issue) *issue = "unsupported_type";
+     return QVariant();
+ }
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/stage4/carwith_link.c src/src/stage4/carwith_link.c
+--- /tmp/tas/src/stage4/carwith_link.c	2026-12-31 18:10:38
++++ src/src/stage4/carwith_link.c	2027-01-01 20:19:43
+@@ -595,20 +595,62 @@
+         }
+         bool use_wifi = false;
+         if (crc != ICCOA_OK) {
+-            if (has_wifi) {
++            if (has_wifi && ble_enabled && ap_enabled) {
+                 use_wifi = true;
+             } else {
++                if (ble) carwith_bsa_ble_set_advertising(ble, false);
+                 uint32_t cd_ms = linux_aoa_usb_cooldown_left_ms(usb);
+                 char pbuf[64] = "";
+                 if (cd_ms > 0u) {
+                     snprintf(pbuf, sizeof(pbuf), "USB_COOLDOWN:%u", (unsigned)((cd_ms + 999u) / 1000u));
+                 }
+                 publish_link_status(&ctrl, CW_LINK_AOA_WAIT, 0, 0, 0, pbuf);
+-                for (int w = 0; w < 10 && !g_stop && !ctrl.want_reconnect; w++) {
++                for (int w = 0; w < 10 && !g_stop && !ctrl.want_reconnect && !ctrl.want_ap_apply; w++) {
+                     drain_cmd_socket(&ctrl, NULL, nvdec, &cfg);
+                     sync_layout_and_wheel_from_x11(&ctrl, NULL, nvdec, &cfg);
+                     iccoa_sleep_ms(50u);
+                 }
++                if (ctrl.want_ap_apply) {
++                    ctrl.want_ap_apply = false;
++                    bool new_ble = ble_enabled, new_en = ap_enabled, new_share = ap_share_net;
++                    int new_vol = nav_volume;
++                    char new_psk[32];
++                    snprintf(new_psk, sizeof(new_psk), "%s", ap_psk);
++                    FILE *sfp_ap0 = fopen(STAGE4_SETTINGS_FILE, "r");
++                    if (sfp_ap0) {
++                        char line_ap0[128];
++                        while (fgets(line_ap0, sizeof(line_ap0), sfp_ap0)) {
++                            int v_int = 0;
++                            char v_psk[32] = {0};
++                            if (sscanf(line_ap0, "ble_enabled=%d", &v_int) == 1) new_ble = (v_int != 0);
++                            else if (sscanf(line_ap0, "ap_enabled=%d", &v_int) == 1) new_en = (v_int != 0);
++                            else if (sscanf(line_ap0, "ap_share_net=%d", &v_int) == 1) new_share = (v_int != 0);
++                            else if (sscanf(line_ap0, "nav_volume=%d", &v_int) == 1) {
++                                new_vol = (v_int < 10) ? 10 : ((v_int > 100) ? 100 : v_int);
++                            } else if (sscanf(line_ap0, "ap_psk=%31s", v_psk) == 1 && strlen(v_psk) >= 8u) {
++                                snprintf(new_psk, sizeof(new_psk), "%s", v_psk);
++                            }
++                        }
++                        fclose(sfp_ap0);
++                    }
++                    bool ap_changed = (new_en != ap_enabled) || (new_share != ap_share_net) || (strcmp(new_psk, ap_psk) != 0);
++                    ble_enabled  = new_ble;
++                    ap_enabled   = new_en;
++                    ap_share_net = new_share;
++                    if (new_vol != nav_volume) {
++                        nav_volume = new_vol;
++                        if (audio) iccoa_audio_set_volume(audio, nav_volume);
++                    }
++                    snprintf(ap_psk, sizeof(ap_psk), "%s", new_psk);
++                    if (wifi_ap && ap_changed) {
++                        (void)carwith_wifi_ap_reconfigure(wifi_ap, ap_enabled, ap_psk, ap_share_net);
++                        if (carwith_wifi_ap_get_info(wifi_ap, &ap_info) && ble) {
++                            snprintf(ble_info.psk, sizeof(ble_info.psk), "%s", ap_info.psk);
++                            carwith_bsa_ble_update_wifi(ble, &ble_info);
++                        }
++                    }
++                    if (ble) carwith_bsa_ble_set_advertising(ble, ble_enabled && ap_enabled);
++                }
+                 continue;
+             }
+         }
+@@ -616,9 +658,9 @@
+         stage4_platform_clear_peer_label();
+         if (!use_wifi) {
+             if (ble) carwith_bsa_ble_set_advertising(ble, false);
+-            publish_link_status(&ctrl, CW_LINK_AUTH, (int)cfg.video_w, (int)cfg.video_h, (int)cfg.fps, "Xiaomi Phone");
++            publish_link_status(&ctrl, CW_LINK_AUTH, (int)cfg.video_w, (int)cfg.video_h, (int)cfg.fps, "Android设备");
+         } else {
+-            if (ble) carwith_bsa_ble_set_advertising(ble, true);
++            if (ble) carwith_bsa_ble_set_advertising(ble, ble_enabled && ap_enabled);
+             publish_link_status(&ctrl, CW_LINK_AOA_WAIT, 0, 0, 0, "");
+         }
+ 
+@@ -748,7 +790,11 @@
+                     }
+                 }
+                 if (ble) {
+-                    carwith_bsa_ble_set_advertising(ble, ble_enabled && ap_enabled);
++                    carwith_bsa_ble_set_advertising(ble, ble_enabled && ap_enabled && !(use_wifi && wifi_had_peer));
++                }
++                if (use_wifi && (!ble_enabled || !ap_enabled)) {
++                    ICCOA_LOGI(TAG, "CarWith BLE/AP turned OFF -> closing wireless CarWith listener/session");
++                    ctrl.want_disconnect = true;
+                 }
+             }
+             if (ctrl.want_repair) {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/stage4/carwith_vaapi.c src/src/stage4/carwith_vaapi.c
+--- /tmp/tas/src/stage4/carwith_vaapi.c	2026-12-31 18:10:38
++++ src/src/stage4/carwith_vaapi.c	2027-01-01 10:06:16
+@@ -565,11 +565,10 @@
+                               0, 0, (unsigned)w->pix_w, (unsigned)w->pix_h, 0, 0);
+                 }
+                 /* Only perform blocking XSync on first 2 frames of a surface to catch DRI2 errors;
+-                 * pipeline asynchronously with XFlush on steady-state 60fps streaming! */
++                 * on steady-state streaming, notify_view_frame() flushes XCopyArea + ClientMessage together
++                 * in one single X11 socket write! */
+                 if (ctx->st.frames_displayed < 2u || w->put_err_streak > 0) {
+                     XSync(w->dpy, False);
+-                } else {
+-                    XFlush(w->dpy);
+                 }
+                 if (sr == VA_STATUS_SUCCESS && g_x11_va_err_count == 0) {
+                     blitted = true;
+@@ -738,10 +737,10 @@
+                            (unsigned long long)ctx->st.frames_decoded,
+                            w.frame->width, w.frame->height, w.frame->format, w.frame->key_frame);
+             }
+-            /* Blit every decoded frame at steady 30fps; drop stale X11 blits if queue >= 3 frames deep
+-             * so map panning never accumulates multi-second display lag on Atom! */
++            /* Blit every decoded frame at steady 30fps; drop stale X11 blits if queue >= 2 frames deep
++             * so map panning never accumulates display lag on Atom! */
+             static uint32_t s_consec_skip = 0u;
+-            if (remaining_in_q < 4u || w.frame->key_frame || s_consec_skip >= 2u) {
++            if (remaining_in_q < 2u || w.frame->key_frame || s_consec_skip >= 2u) {
+                 s_consec_skip = 0u;
+                 blit_decoded_frame(ctx, &w, w.frame);
+             } else {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/stage4/carwith_view4.c src/src/stage4/carwith_view4.c
+--- /tmp/tas/src/stage4/carwith_view4.c	2026-12-31 18:10:38
++++ src/src/stage4/carwith_view4.c	2027-01-01 20:19:43
+@@ -910,7 +910,6 @@
+             v->set_dirty = true;
+         }
+     }
+-    if (v->set_active) v->set_dirty = true;
+ }
+ 
+ static void round_rect(cairo_t *cr, double x, double y, double w, double h, double r) {
+@@ -1138,44 +1137,64 @@
+         int rw = clamp_int(v->video_fit_rect.w, 1, W);
+         int rh = clamp_int(v->video_fit_rect.h, 1, H);
+ 
+-        /* 1. Theme-matched surround: #F4F4F4 in Day-Mode Split, Tesla dark #151516 in Night/Fullscreen */
++        /* 1. Theme-matched surround: only fill letterbox strips when geometry/theme changes
++         * (avoids full-window overdraw flicker & saves VRAM bandwidth every frame!) */
+         Picture dst_pic = (v->win_pic != None) ? v->win_pic : v->buf_pic;
+-        XRenderColor surround = (is_split && light)
+-            ? (XRenderColor){0xf400, 0xf400, 0xf400, 0xffff}
+-            : (XRenderColor){0x1500, 0x1500, 0x1600, 0xffff};
+-        if (rx > 0 || ry > 0 || rw < W || rh < H) {
+-            XRenderFillRectangle(v->dpy, PictOpSrc, dst_pic, &surround, 0, 0, (unsigned)W, (unsigned)H);
++        static Pixmap    s_last_vpix = None;
++        static cw_rect_t s_last_src  = {0, 0, 0, 0};
++        static cw_rect_t s_last_fit  = {0, 0, 0, 0};
++        static int       s_last_w    = 0, s_last_h = 0;
++        static bool      s_last_day  = false, s_last_split = false;
++        bool geom_changed = (v->video_pix != s_last_vpix ||
++                             W != s_last_w || H != s_last_h ||
++                             light != s_last_day || is_split != s_last_split ||
++                             memcmp(&v->video_src_rect, &s_last_src, sizeof(s_last_src)) != 0 ||
++                             memcmp(&v->video_fit_rect, &s_last_fit, sizeof(s_last_fit)) != 0);
++        if (geom_changed && (rx > 0 || ry > 0 || rw < W || rh < H)) {
++            XRenderColor surround = (is_split && light)
++                ? (XRenderColor){0xf400, 0xf400, 0xf400, 0xffff}
++                : (XRenderColor){0x1500, 0x1500, 0x1600, 0xffff};
++            if (ry > 0) XRenderFillRectangle(v->dpy, PictOpSrc, dst_pic, &surround, 0, 0, (unsigned)W, (unsigned)ry);
++            if (ry + rh < H) XRenderFillRectangle(v->dpy, PictOpSrc, dst_pic, &surround, 0, ry + rh, (unsigned)W, (unsigned)(H - (ry + rh)));
++            if (rx > 0) XRenderFillRectangle(v->dpy, PictOpSrc, dst_pic, &surround, 0, ry, (unsigned)rx, (unsigned)rh);
++            if (rx + rw < W) XRenderFillRectangle(v->dpy, PictOpSrc, dst_pic, &surround, rx + rw, ry, (unsigned)(W - (rx + rw)), (unsigned)rh);
+         }
+         /* 2. Composite hardware-decoded VAAPI Pixmap directly into v->win (zero buf_pix copy!) */
+         if (rx == 0 && ry == 0 && rw == W && rh == H &&
+             rw == v->video_src_rect.w && rh == v->video_src_rect.h &&
+             v->video_src_rect.x == 0 && v->video_src_rect.y == 0) {
++            s_last_vpix = v->video_pix; s_last_src = v->video_src_rect; s_last_fit = v->video_fit_rect;
++            s_last_w = W; s_last_h = H; s_last_day = light; s_last_split = is_split;
+             memset(&v->btn_reprobe, 0, sizeof(v->btn_reprobe));
+             XCopyArea(v->dpy, v->video_pix, v->win, v->copy_gc, 0, 0, (unsigned)W, (unsigned)H, 0, 0);
+             XFlush(v->dpy);
+             v->dirty = false;
+             return;
+         }
+-        if (rw != v->video_src_rect.w ||
+-            rh != v->video_src_rect.h ||
+-            v->video_src_rect.x != 0 || v->video_src_rect.y != 0) {
+-            double sx = (double)v->video_src_rect.w / (double)rw;
+-            double sy = (double)v->video_src_rect.h / (double)rh;
+-            XTransform xform = {{
+-                {XDoubleToFixed(sx), 0, XDoubleToFixed((double)v->video_src_rect.x)},
+-                {0, XDoubleToFixed(sy), XDoubleToFixed((double)v->video_src_rect.y)},
+-                {0, 0, XDoubleToFixed(1.0)}
+-            }};
+-            XRenderSetPictureTransform(v->dpy, v->video_pic, &xform);
+-            XRenderSetPictureFilter(v->dpy, v->video_pic, FilterGood, NULL, 0);
+-        } else {
+-            XTransform ident = {{
+-                {XDoubleToFixed(1.0), 0, 0},
+-                {0, XDoubleToFixed(1.0), 0},
+-                {0, 0, XDoubleToFixed(1.0)}
+-            }};
+-            XRenderSetPictureTransform(v->dpy, v->video_pic, &ident);
+-            XRenderSetPictureFilter(v->dpy, v->video_pic, FilterNearest, NULL, 0);
++        if (geom_changed) {
++            if (rw != v->video_src_rect.w ||
++                rh != v->video_src_rect.h ||
++                v->video_src_rect.x != 0 || v->video_src_rect.y != 0) {
++                double sx = (double)v->video_src_rect.w / (double)rw;
++                double sy = (double)v->video_src_rect.h / (double)rh;
++                XTransform xform = {{
++                    {XDoubleToFixed(sx), 0, XDoubleToFixed((double)v->video_src_rect.x)},
++                    {0, XDoubleToFixed(sy), XDoubleToFixed((double)v->video_src_rect.y)},
++                    {0, 0, XDoubleToFixed(1.0)}
++                }};
++                XRenderSetPictureTransform(v->dpy, v->video_pic, &xform);
++                XRenderSetPictureFilter(v->dpy, v->video_pic, FilterGood, NULL, 0);
++            } else {
++                XTransform ident = {{
++                    {XDoubleToFixed(1.0), 0, 0},
++                    {0, XDoubleToFixed(1.0), 0},
++                    {0, 0, XDoubleToFixed(1.0)}
++                }};
++                XRenderSetPictureTransform(v->dpy, v->video_pic, &ident);
++                XRenderSetPictureFilter(v->dpy, v->video_pic, FilterNearest, NULL, 0);
++            }
++            s_last_vpix = v->video_pix; s_last_src = v->video_src_rect; s_last_fit = v->video_fit_rect;
++            s_last_w = W; s_last_h = H; s_last_day = light; s_last_split = is_split;
+         }
+         XRenderComposite(v->dpy, PictOpSrc, v->video_pic, None, dst_pic,
+                          0, 0, 0, 0,
+@@ -1228,22 +1247,22 @@
+ 
+         draw_hero_icon(cr, v, cx, card_y + 84.0, 96.0);
+ 
+-        const char *title = "等待连接小米 CarWith（有线 / 5G 无线）";
++        const char *title = "等待连接Android设备（CarWith / 5G 无线）";
+         char sub[192] = "无线：打开手机 CarWith 自动发现（首次配对码 123456） · 有线：直插中控 USB 口";
+         if (strncmp(v->peer_name, "USB_COOLDOWN:", 13) == 0) {
+             const char *secs = v->peer_name + 13;
+             title = "正在进行 USB 端口冷却保护...";
+             snprintf(sub, sizeof(sub),
+-                     "防止车机内核 USB 限流断连，将在 %s 秒后自动重连小米 CarWith",
++                     "防止车机内核 USB 限流断连，将在 %s 秒后自动重连Android设备",
+                      secs[0] ? secs : "...");
+         } else if (v->link_state == CW_LINK_AUTH) {
+             title = "正在进行 ICCOA CarLink 鉴权握手...";
+             snprintf(sub, sizeof(sub), "已发现设备 %s · 正在协商投屏分辨率与加密密钥",
+-                     v->peer_name[0] ? v->peer_name : "Xiaomi USB AOA");
++                     v->peer_name[0] ? v->peer_name : "Android USB AOA");
+         } else if (v->link_state == CW_LINK_STREAMING) {
+             title = "已连接手机 · 正在等待关键视频帧...";
+             snprintf(sub, sizeof(sub), "%s · VAAPI 硬解管线已就绪 (%dx%d)",
+-                     v->peer_name[0] ? v->peer_name : "Xiaomi Phone", v->dec_w, v->dec_h);
++                     v->peer_name[0] ? v->peer_name : "Android设备", v->dec_w, v->dec_h);
+         }
+ 
+         draw_text_centered(cr, title, cx, card_y + 174.0, 28.0, true, fg_r, fg_g, fg_b, 1.0);
+@@ -1610,12 +1629,12 @@
+     cairo_stroke(cr);
+ 
+     /* Left Sidebar Navigation Tabs (6 Tesla-native tabs) */
+-    draw_text(cr, "CarWith", 24, 50, 25.0, true, fg_r, fg_g, fg_b, 1.0);
++    draw_text(cr, "TSU", 24, 50, 26.0, true, fg_r, fg_g, fg_b, 1.0);
+     draw_text(cr, "MCU2 · 2026.2.11", 24, 74, 14.5, false, mut_r, mut_g, mut_b, 1.0);
+ 
+     static const char *tab_names[6] = {
+         "状态",
+-        "画面与音频",
++        "Carwith",
+         "全屏与哨兵",
+         "OTA 屏蔽",
+         "车机增强",
+@@ -1754,7 +1773,7 @@
+ 
+         int ry = y;
+         draw_tesla_row(cr, px0, ry, pw, row_h, 0, "CarWith 蓝牙广播 (BSA · 0xFCFB)",
+-                       "已配对的小米手机靠近时自动发现重连", light, fg_r, fg_g, fg_b, mut_r, mut_g, mut_b, true);
++                       "开启后手机靠近自动无线连接 CarWith（不影响特斯拉手机蓝牙钥匙）", light, fg_r, fg_g, fg_b, mut_r, mut_g, mut_b, true);
+         v->set_ble_toggle_rect = (cw_rect_t){ px0 + pw - 88, ry + 23, 68, 38 };
+         draw_tesla_switch(cr, v->set_ble_toggle_rect, v->ble_enabled, light);
+ 
+@@ -1786,7 +1805,7 @@
+         cairo_set_source_rgb(cr, card_r, card_g, card_b);
+         cairo_fill(cr);
+         const char *dev_name = (v->peer_name[0] && strncmp(v->peer_name, "USB_COOLDOWN:", 13) != 0)
+-                               ? v->peer_name : "Xiaomi Phone";
++                               ? v->peer_name : "Android设备";
+         char dev_sub[128];
+         if (streaming) snprintf(dev_sub, sizeof(dev_sub), "已连接 · %dx%d @ %dfps · VAAPI 硬解 + UDP 低延迟",
+                                 v->dec_w, v->dec_h, v->link_fps > 0 ? v->link_fps : 30);
+@@ -1935,7 +1954,7 @@
+ 
+         ry += ota_rh;
+         draw_tesla_row(cr, px0, ry, pw, ota_rh, 13, "屏蔽软件更新管理",
+-                       "SoftwareUpdateManager::gearChanged() + schedulerPopup()", light, fg_r, fg_g, fg_b, mut_r, mut_g, mut_b, false);
++                       "SoftwareUpdateManager::gearChanged() · 屏蔽挂 P 挡自动弹窗", light, fg_r, fg_g, fg_b, mut_r, mut_g, mut_b, false);
+         v->set_ota_gear_mgr_rect = (cw_rect_t){ px0 + pw - 88, ry + 26, 68, 38 };
+         draw_tesla_switch(cr, v->set_ota_gear_mgr_rect, v->ota_patch_gear_mgr, light);
+     } else if (v->set_tab == 4) {
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/stage4/stage4_platform.c src/src/stage4/stage4_platform.c
+--- /tmp/tas/src/stage4/stage4_platform.c	2026-12-31 18:10:38
++++ src/src/stage4/stage4_platform.c	2027-01-01 20:19:43
+@@ -79,7 +79,7 @@
+     (void)ctx;
+     (void)v;
+     const char *m = (model && model[0]) ? model : ((product && product[0]) ? product : iccoa_brand_name(b));
+-    snprintf(g_peer_label, sizeof(g_peer_label), "%s", m ? m : "Xiaomi Phone");
++    snprintf(g_peer_label, sizeof(g_peer_label), "%s", m ? m : "Android设备");
+ }
+ void iccoa_cluster_shm_set_video_info(iccoa_cluster_shm_t *ctx, uint32_t w, uint32_t h, uint32_t fps) {
+     (void)ctx; (void)w; (void)h; (void)fps;
+diff -ruN --exclude=build --exclude=third_party --exclude=.git /tmp/tas/src/stage5/carwith_bsa_ble.c src/src/stage5/carwith_bsa_ble.c
+--- /tmp/tas/src/stage5/carwith_bsa_ble.c	2026-12-31 18:10:38
++++ src/src/stage5/carwith_bsa_ble.c	2027-01-01 12:41:27
+@@ -63,6 +63,8 @@
+ } bsa_ble_se_start_t;          /* 0x04 */
+ 
+ typedef struct { uint8_t server_if; } bsa_ble_se_dereg_t;
++typedef struct { uint16_t conn_id; } bsa_ble_se_close_t;
++typedef struct { uint16_t service_id; } bsa_ble_se_stop_t;
+ 
+ typedef struct {
+     uint8_t raw[0x266];
+@@ -126,6 +128,10 @@
+     int (*fn_Add)(bsa_ble_se_addchar_t *);
+     int (*fn_StartInit)(bsa_ble_se_start_t *);
+     int (*fn_Start)(bsa_ble_se_start_t *);
++    int (*fn_StopInit)(bsa_ble_se_stop_t *);
++    int (*fn_Stop)(bsa_ble_se_stop_t *);
++    int (*fn_CloseInit)(bsa_ble_se_close_t *);
++    int (*fn_Close)(bsa_ble_se_close_t *);
+     int (*fn_SendRspInit)(bsa_ble_se_sendrsp_t *);
+     int (*fn_SendRsp)(bsa_ble_se_sendrsp_t *);
+     int (*fn_SendIndInit)(bsa_ble_se_sendind_t *);
+@@ -360,6 +366,16 @@
+                 pthread_mutex_lock(&ctx->lock);
+                 ctx->rx_len = 0u;
+                 pthread_mutex_unlock(&ctx->lock);
++                /* Cleanly close BLE GATT link ~150ms after delivering Wi-Fi JSON so
++                 * bsa_server never lingers 30s into SMP_ST_SEC_REQ_PENDING / smp_send_pair_fail
++                 * (which otherwise disrupts Android BLE Phone Key handshakes on the same phone). */
++                if (ctx->fn_CloseInit && ctx->fn_Close) {
++                    usleep(150000);
++                    bsa_ble_se_close_t cl;
++                    ctx->fn_CloseInit(&cl);
++                    cl.conn_id = cid;
++                    (void)ctx->fn_Close(&cl);
++                }
+             }
+         } else {
+             ICCOA_LOGI(TAG, "BLE WRITE hdl=0x%04x len=%u conn_id=%u", (unsigned)hdl, (unsigned)len, (unsigned)cid);
+@@ -590,6 +606,10 @@
+     ctx->fn_Add          = dlsym(ctx->lib, "BSA_BleSeAddChar");
+     ctx->fn_StartInit    = dlsym(ctx->lib, "BSA_BleSeStartServiceInit");
+     ctx->fn_Start        = dlsym(ctx->lib, "BSA_BleSeStartService");
++    ctx->fn_StopInit     = dlsym(ctx->lib, "BSA_BleSeStopServiceInit");
++    ctx->fn_Stop         = dlsym(ctx->lib, "BSA_BleSeStopService");
++    ctx->fn_CloseInit    = dlsym(ctx->lib, "BSA_BleSeCloseInit");
++    ctx->fn_Close        = dlsym(ctx->lib, "BSA_BleSeClose");
+     ctx->fn_SendRspInit  = dlsym(ctx->lib, "BSA_BleSeSendRspInit");
+     ctx->fn_SendRsp      = dlsym(ctx->lib, "BSA_BleSeSendRsp");
+     ctx->fn_SendIndInit  = dlsym(ctx->lib, "BSA_BleSeSendIndInit");
+@@ -624,32 +644,56 @@
+ void carwith_bsa_ble_set_advertising(carwith_bsa_ble_t *ctx, bool enable) {
+     if (!ctx || !ctx->fn_DmSetInit || !ctx->fn_DmSet) return;
+     ctx->adv_enabled = enable;
++    if (!enable) {
++        if (!ctx->mgt_open) {
++            ICCOA_LOGI(TAG, "BLE advertising STOPPED (bsa already detached)");
++            return;
++        }
++        /* Close any active CarWith BLE GATT link first so no SMP timeout lingers */
++        if (ctx->conn_id != 0u && ctx->fn_CloseInit && ctx->fn_Close) {
++            bsa_ble_se_close_t cl;
++            ctx->fn_CloseInit(&cl);
++            cl.conn_id = ctx->conn_id;
++            (void)ctx->fn_Close(&cl);
++            ctx->conn_id = 0u;
++        }
++        /* Clear 0xFCFB ADV payload and set BOTH ble_discoverable=0 AND ble_connectable=0!
++         * Leaving ble_connectable=1 previously kept Broadcom transmitting 0xFCFB ADV_IND 24/7! */
++        bsa_dm_cfg_t scfg;
++        ctx->fn_DmSetInit(&scfg);
++        *(uint32_t *)(scfg.raw + 0x000) = 0x00002000u; /* BSA_DM_CONFIG_BLE_VISIBILITY_MASK */
++        scfg.raw[0x004] = 1;
++        scfg.raw[0x209] = 0u; /* ble_discoverable = 0 */
++        scfg.raw[0x20a] = 0u; /* ble_connectable = 0 (actually halts ADV_IND!) */
++        int rc = ctx->fn_DmSet(&scfg);
++        ICCOA_LOGI(TAG, "BLE advertising PAUSED (ble_disc=0 ble_conn=0 rc=%d)", rc);
++        return;
++    }
++
+     if (ctx->need_reconnect || !ctx->mgt_open || !ctx->registered) {
+         if (!bsa_try_reconnect(ctx)) return;
+     }
+-    if (enable) {
+-        ctx->adv_serial = (ctx->adv_serial >= 250u) ? 1u : (uint8_t)(ctx->adv_serial + 1u);
+-        apply_adv_packets(ctx);
+-    }
++    ctx->adv_serial = (ctx->adv_serial >= 250u) ? 1u : (uint8_t)(ctx->adv_serial + 1u);
++    apply_adv_packets(ctx);
+     bsa_dm_cfg_t scfg;
+     ctx->fn_DmSetInit(&scfg);
+     *(uint32_t *)(scfg.raw + 0x000) = 0x00002000u; /* BSA_DM_CONFIG_BLE_VISIBILITY_MASK */
+     scfg.raw[0x004] = 1;
+-    scfg.raw[0x209] = enable ? 1u : 0u; /* ble_discoverable */
+-    scfg.raw[0x20a] = 1u;               /* ble_connectable */
++    scfg.raw[0x209] = 1u; /* ble_discoverable */
++    scfg.raw[0x20a] = 1u; /* ble_connectable */
+     int rc = ctx->fn_DmSet(&scfg);
+-    if (rc != 0 && enable) {
++    if (rc != 0) {
+         ICCOA_LOGW(TAG, "BLE advertising ENABLED returned rc=%d -> reconnecting BSA", rc);
+         if (bsa_try_reconnect(ctx)) {
+             rc = ctx->fn_DmSet(&scfg);
+         }
+     }
+-    ICCOA_LOGI(TAG, "BLE advertising %s (serial=%u rc=%d)", enable ? "ENABLED" : "PAUSED",
++    ICCOA_LOGI(TAG, "BLE advertising ENABLED (serial=%u rc=%d)",
+                (unsigned)ctx->adv_serial, rc);
+ }
+ 
+ void carwith_bsa_ble_poll_reconnect(carwith_bsa_ble_t *ctx) {
+-    if (!ctx) return;
++    if (!ctx || !ctx->adv_enabled) return;
+     struct stat sst;
+     if (stat("/var/run/bsa_server/bt-daemon-socket", &sst) != 0) {
+         ctx->need_reconnect = true;
+@@ -666,10 +710,10 @@
+         }
+         return;
+     }
+-    /* Every ~9s (6 x 1.5s standby poll), silently re-assert BLE discoverability in case
+-     * factory btd called BTM_SetDiscoverability(mode=0) after classic BT activity! */
++    /* Every ~30s (20 x 1.5s standby poll), silently re-assert BLE discoverability in case
++     * factory btd called BTM_SetDiscoverability(mode=0) after classic BT activity. */
+     if (ctx->adv_enabled && ctx->mgt_open && ctx->conn_id == 0u) {
+-        if (++ctx->poll_ticks >= 6u) {
++        if (++ctx->poll_ticks >= 20u) {
+             ctx->poll_ticks = 0u;
+             bsa_dm_cfg_t scfg;
+             ctx->fn_DmSetInit(&scfg);
