@@ -6,7 +6,7 @@
 
 其他功能参考上游：https://github.com/VictorHall6055/Tesla-Advanced-Set/blob/main/README.zh-CN.md
 
-面向 2021 Tesla Model 3 / Intel Atom MCU2、`customer-2026.26.300.12`（`feature-2026.26.300-fsd-cn-v2-10-4edbc2fc76`）的独立可构建项目。基于上游 `VictorHall6055/Tesla-Advanced-Set`（含最新 `b0abf6f5` BLE 共存修复），完成新固件适配并额外修复车机原生 `btd` 配对崩溃。
+面向 2021 Tesla Model Y / Intel Atom MCU2、`customer-2026.26.300.12`（`feature-2026.26.300-fsd-cn-v2-10-4edbc2fc76`）的独立可构建项目。基于上游 `VictorHall6055/Tesla-Advanced-Set`（含最新 `b0abf6f5` BLE 共存修复），完成新固件适配并额外修复车机原生 `btd` 配对崩溃。
 
 ## 实车效果
 
