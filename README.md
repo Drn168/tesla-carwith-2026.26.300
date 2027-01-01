@@ -2,6 +2,12 @@
 
 面向 2021 Tesla Model 3 / Intel Atom MCU2、`customer-2026.26.300.12`（`feature-2026.26.300-fsd-cn-v2-10-4edbc2fc76`）的独立可构建项目。基于上游 `VictorHall6055/Tesla-Advanced-Set`（含最新 `b0abf6f5` BLE 共存修复），完成新固件适配并额外修复车机原生 `btd` 配对崩溃。
 
+## 实车效果
+
+| 分栏（音乐 + 导航） | 宽屏导航 |
+|---|---|
+| ![CarWith 实车效果-分栏](docs/images/carwith-live-1.jpg) | ![CarWith 实车效果-宽屏](docs/images/carwith-live-2.jpg) |
+
 ## 目录
 
 | 目录/文件 | 内容 |
@@ -34,12 +40,12 @@
 # 重建（macOS arm64，自包含工具链）
 sh build.sh
 
-# 连接车机（IP 以当前热点为准；默认 10.53.203.60:2222，root，私钥 ../tesla-usb/keys/id_car_atom）
+# 连接车机：先把 x.x.x.x 换成你的车机实际 IP（下方 car/car-ssh.sh 同样需替换）
 sh car/car-ssh.sh 'uptime'
 
 # 上传并部署
-scp -i ../tesla-usb/keys/id_car_atom -P 2222 -o StrictHostKeyChecking=no \
-    dist/carwith-stage4-0.1.0-2026.26.300.tar.gz root@10.53.203.60:/tmp/
+scp -i /path/to/id_car_atom -P 2222 -o StrictHostKeyChecking=no \
+    dist/carwith-stage4-0.1.0-2026.26.300.tar.gz root@x.x.x.x:/tmp/
 sh car/car-ssh.sh 'tar xzf /tmp/carwith-stage4-0.1.0-2026.26.300.tar.gz -C /tmp && cd /tmp/carwith-0.1.0 && sh scripts/deploy.sh'
 
 # 回滚

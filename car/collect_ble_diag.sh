@@ -1,9 +1,9 @@
 #!/bin/bash
 # Collect BLE/BSA/btd diagnostics from the car for the SMP-bypass fix (方案 B).
 set -euo pipefail
-PORT="/Users/can/WorkBuddy/2026-12-31-16-39-22/tesla-carwith-2026.26.300"
-KEY="/Users/can/WorkBuddy/2026-12-31-16-39-22/tesla-usb/keys/id_car_atom"
-HOST="root@10.53.203.60"
+PORT="$(cd "$(dirname "$0")/.." && pwd)"
+KEY="/path/to/id_car_atom"
+HOST="root@x.x.x.x" # 使用前替换为车机实际 IP
 OUT="$PORT/carsrc/ble_diag"
 mkdir -p "$OUT"
 SSH="ssh -i $KEY -p 2222 -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $HOST"

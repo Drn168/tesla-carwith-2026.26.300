@@ -2,14 +2,14 @@
 
 | 项 | 值 |
 |---|---|
-| 车机 IP | `10.53.203.60`（连手机热点时可能变化，以实际为准） |
+| 车机 IP | `x.x.x.x`（**使用前必须替换为你的车机实际 IP**；连手机热点后可能变化，例如 `172.20.10.x` / `10.53.x.x`） |
 | 端口 / 用户 | `2222` / `root` |
-| 私钥 | `/Users/can/WorkBuddy/2026-12-31-16-39-22/tesla-usb/keys/id_car_atom` |
+| 私钥 | `/path/to/id_car_atom` |
 
 ```bash
 sh car/car-ssh.sh 'uptime'
-scp -i /Users/can/WorkBuddy/2026-12-31-16-39-22/tesla-usb/keys/id_car_atom -P 2222 \
-    -o StrictHostKeyChecking=no dist/carwith-stage4-0.1.0-2026.26.300.tar.gz root@10.53.203.60:/tmp/
+scp -i /path/to/id_car_atom -P 2222 \
+    -o StrictHostKeyChecking=no dist/carwith-stage4-0.1.0-2026.26.300.tar.gz root@x.x.x.x:/tmp/
 ```
 
 - `collect_ble_diag.sh`：一次性拉取 `btd`、`bsa_server`、`libbsa.so`、历史 `btd-crash-*.txt.gz` 与蓝牙日志到 `carsrc/ble_diag/`。

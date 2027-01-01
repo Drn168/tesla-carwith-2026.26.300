@@ -1,2 +1,3 @@
 #!/bin/bash
-exec ssh -i /Users/can/WorkBuddy/2026-12-31-16-39-22/tesla-usb/keys/id_car_atom -p 2222 -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@10.53.203.60 "$@"
+# 使用前把 x.x.x.x 替换为车机实际 IP，并把 /path/to/id_car_atom 替换为你的私钥路径
+exec ssh -i /path/to/id_car_atom -p 2222 -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@x.x.x.x "$@"
