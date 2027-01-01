@@ -1,5 +1,11 @@
 # Tesla-Advanced-Set / CarWith — 2026.26.300.12 独立移植项目
 
+面向 Intel Atom（MCU2）特斯拉车机的原生高级设置与 CarWith（ICCOA CarLink）全功能增强套件——零只读根分区写入、全功能可逆，参考特斯拉官方 2026.44.25.2 OTA 逻辑深度优化 Atom 车机娱乐系统与浏览器流畅度（1G/1.5G/2G 内存三挡、1.22× 缩放与会话恢复、512MB 缓存扩容、广告拦截、一键优化释放内存），并集成硬件 AES-NI 加速投屏、5 GHz 自愈无线热点与有线 USB 投屏、纵向实时硬件监控、Atom 原生全屏 UI、哨兵模式远程查看、5 项纯内存 OTA 屏蔽、QtCar 防重启补丁、维护模式与 P 挡软重启。
+
+**仅供 2026.26.300.12 Intel Atom（MCU2）车机使用，其他车机系统版本请勿直接使用！** 已验证的参考环境：2021 款特斯拉 Model Y，Intel Atom（MCU2）车机芯片，车机版本 2026.26.300.12。
+
+其他功能参考上游：https://github.com/VictorHall6055/Tesla-Advanced-Set/blob/main/README.zh-CN.md
+
 面向 2021 Tesla Model 3 / Intel Atom MCU2、`customer-2026.26.300.12`（`feature-2026.26.300-fsd-cn-v2-10-4edbc2fc76`）的独立可构建项目。基于上游 `VictorHall6055/Tesla-Advanced-Set`（含最新 `b0abf6f5` BLE 共存修复），完成新固件适配并额外修复车机原生 `btd` 配对崩溃。
 
 ## 实车效果
