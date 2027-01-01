@@ -62,7 +62,7 @@ sh car/car-ssh.sh 'sh /tmp/carwith-0.1.0/scripts/uninstall.sh'
 不重建时直接使用 `dist/` 中已验证的安装包即可。
 
 ## 其他
-- `dist/` 中的安装包（sha256 `52f3eedda2b4eeb52b2a47371c5840a6ff3952842c4d8e7c56482b32e96c763d`）即实车验证通过的版本；在项目根目录运行 `sh build.sh` 可独立重建，因编译时嵌入的绝对路径不同，重建产物哈希会变化，但功能等价。
+- `dist/` 中的安装包（sha256 `15bb632fb4cc7967194d6df515d9fc6b96d178ccaf4dc6e3c384b6fbf5766bfa`）为实车验证版本（`52f3eedda2b4eeb52b2a47371c5840a6ff3952842c4d8e7c56482b32e96c763d`）之后仅把默认设备文案从 Xiaomi/小米改为 Android设备 的重建包；在项目根目录运行 `sh build.sh` 可独立重建，因编译时嵌入的绝对路径不同，重建产物哈希会变化，但功能等价。
 - 详细技术记录：`dist/PORT-2026.26.300.md`
 - 相对上游完整补丁：`dist/tas-port-2026.26.300.patch`
 - 本次改动只在 `/tmp` 内存中生效，车机重启后自动恢复原厂；需重新部署。
